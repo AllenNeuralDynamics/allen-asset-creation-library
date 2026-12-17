@@ -12,13 +12,13 @@
 
 When a Code Ocean pipeline finishes, its results stay with that run until something captures them. This library is the code that does the capturing: it saves the results to S3 as a Code Ocean data asset and registers that asset in the AIND metadata database (DocDB), so processed data can be found and reused like any other asset.
 
-It is meant to run inside a small capsule attached to a pipeline as its automation, which Code Ocean starts each time a run of the pipeline finishes. AIND's [automation capsule](https://github.com/AllenNeuralDynamics/asset-creation-capsule) is that capsule, and it is little more than a call into this library. A pipeline maintainer attaches it and gets capture and registration without writing any of their own.
+It is meant to run inside a small capsule that a pipeline selects as its post-run automation capsule. That is a setting on the pipeline (Pipeline Settings, Automation tab), not a step in the pipeline's own flow. When a run of the pipeline finishes, Code Ocean starts the selected capsule as a separate run and tells it which run to capture. AIND's [automation capsule](https://github.com/AllenNeuralDynamics/asset-creation-capsule) is that capsule, and it is little more than a call into this library. A pipeline maintainer selects it in that tab and gets capture and registration without writing any of their own.
 
 Before capturing anything, the job checks that the run succeeded and that its results carry the metadata files an asset needs. The asset is named after the results' `data_description.json`, and the job stops if an asset of that name already exists.
 
 ### Usage
 
-Install this package into the capsule that you want to run as an automation capsule, and run the job:
+Install this package into the capsule that pipelines will select as their post-run automation capsule, and run the job:
 
 ```python
 from allen_asset_creation_library.job import CaptureResultsJob, JobSettings
