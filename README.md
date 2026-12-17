@@ -10,11 +10,35 @@
 
 ## Getting Started
 
-This library can be used to create a Code Ocean capsule that will register results as a data asset.
+When a Code Ocean pipeline finishes, its results stay with that run until something captures them. This library is the code that does the capturing: it saves the results to S3 as a Code Ocean data asset and registers that asset in the AIND metadata database (DocDB), so processed data can be found and reused like any other asset.
+
+It is meant to run inside a small capsule attached to a pipeline as its automation, which Code Ocean starts each time a run of the pipeline finishes. AIND's [automation capsule](https://github.com/AllenNeuralDynamics/asset-creation-capsule) is that capsule, and it is little more than a call into this library. A pipeline maintainer attaches it and gets capture and registration without writing any of their own.
+
+Before capturing anything, the job checks that the run succeeded and that its results carry the metadata files an asset needs. The asset is named after the results' `data_description.json`, and the job stops if an asset of that name already exists.
 
 ### Usage
 
-Install this package into the capsule that you want to run as an automation capsule.
+Install this package into the capsule that you want to run as an automation capsule, and run the job:
+
+```python
+from allen_asset_creation_library.job import CaptureResultsJob, JobSettings
+
+CaptureResultsJob(job_settings=JobSettings()).run_job()
+```
+
+`JobSettings` reads its values from environment variables. Code Ocean supplies `CO_SOURCE_COMPUTATION_ID` and `CO_SOURCE_EXIT_CODE` for the run that just finished. The capsule supplies a Code Ocean token (`CODEOCEAN_TOKEN` or `CUSTOM_KEY`) and `DESTINATION_BUCKET`, the S3 bucket to capture to. It also needs AWS credentials that can read that bucket and register assets in DocDB.
+
+### Logging
+
+The job logs to the [AIND logging standard](https://github.com/AllenNeuralDynamics/log-schema): one JSON line per step, written to the console and sent to the CloudWatch log group `aind/internal-logs`, the group the processing pipelines' capsules write to.
+
+- Every line carries `process_name` and `source_computation_id`, the id of the pipeline or capsule run whose results are being captured.
+- Once the job has read the results' `data_description.json`, every line also carries `acquisition_name` and `asset_name`. `acquisition_name` is the name of the asset the results were derived from when there is exactly one, and the name of the results themselves otherwise. `asset_name` is the name of the data asset being created.
+- Three lines carry an `event_type`: `stage_start` when the capture begins, `stage_complete` when the asset has been registered, and `stage_failure`, with the traceback in `exc_info`, when the job fails.
+
+`process_name` defaults to `automation-capsule`. Set the `PROCESS_NAME` environment variable to change it.
+
+Sending to CloudWatch needs AWS credentials that can write to that log group. Without them the job still runs and logs to the console only.
 
 ### Local Development
 

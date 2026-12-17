@@ -27,7 +27,11 @@ from codeocean.data_asset import (
 )
 from pydantic import SecretStr
 
-from allen_asset_creation_library.job import CaptureResultsJob, JobSettings
+from allen_asset_creation_library.job import (
+    LOGGING_CONFIG,
+    CaptureResultsJob,
+    JobSettings,
+)
 
 RESOURCES_DIR = Path(os.path.dirname(os.path.realpath(__file__))) / "resources"
 
@@ -48,6 +52,7 @@ class TestJobSettings(unittest.TestCase):
                 '{"users": [{"email": "abc@example.com", '
                 '"role": "owner"}], "everyone": "viewer"}'
             ),
+            "PROCESS_NAME": "example-capsule",
         },
         clear=True,
     )
@@ -70,6 +75,7 @@ class TestJobSettings(unittest.TestCase):
             ),
             co_source_computation_id="123-456",
             co_source_exit_code=0,
+            process_name="example-capsule",
         )
         self.assertEqual(expected_settings, job_settings)
 
@@ -168,6 +174,12 @@ class TestCaptureResultsJob(unittest.TestCase):
     def tearDownClass(cls):
         """Stop the patchers."""
         cls.co_patcher.stop()
+
+    def setUp(self) -> None:
+        """Patch setup_logging, so no test configures real log handlers."""
+        patcher = patch("allen_asset_creation_library.job.setup_logging")
+        self.mock_setup_logging = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_check_pipeline_end_status(self):
         """Tests _check_pipeline_end_status method."""
@@ -526,6 +538,80 @@ class TestCaptureResultsJob(unittest.TestCase):
             )
         )
 
+    def test_acquisition_name_single_source(self):
+        """Tests results from one source are logged under its name."""
+        self.assertEqual(
+            "123456_2025-01-28_16-48-50",
+            CaptureResultsJob._acquisition_name(self.data_description),
+        )
+
+    def test_acquisition_name_v1_string_source(self):
+        """Tests a v1 source, named as a string, is used."""
+        data_description = {
+            "name": "123456_2025-01-28_16-48-50_processed_2025-01-29",
+            "input_data_name": "123456_2025-01-28_16-48-50",
+        }
+        self.assertEqual(
+            "123456_2025-01-28_16-48-50",
+            CaptureResultsJob._acquisition_name(data_description),
+        )
+
+    def test_acquisition_name_own_name(self):
+        """Tests results with no single source use their own name."""
+        many_sources = {
+            "name": "multi_2025-01-29_13-04-34",
+            "source_data": ["123456_2025-01-28", "123456_2025-01-29"],
+        }
+        no_source = {"name": "123456_2025-01-28_16-48-50"}
+        for data_description in (many_sources, no_source):
+            self.assertEqual(
+                data_description["name"],
+                CaptureResultsJob._acquisition_name(data_description),
+            )
+
+    def test_setup_logging(self):
+        """Tests _setup_logging before the data description is read."""
+        self.job._setup_logging()
+        self.mock_setup_logging.assert_called_once_with(
+            config=LOGGING_CONFIG,
+            model={
+                "process_name": "automation-capsule",
+                "source_computation_id": "123-456",
+            },
+        )
+
+    def test_setup_logging_data_description(self):
+        """Tests _setup_logging adds the names from the data description."""
+        self.job._setup_logging(data_description=self.data_description)
+        self.mock_setup_logging.assert_called_once_with(
+            config=LOGGING_CONFIG,
+            model={
+                "process_name": "automation-capsule",
+                "source_computation_id": "123-456",
+                "acquisition_name": "123456_2025-01-28_16-48-50",
+                "asset_name": (
+                    "123456_2025-01-28_16-48-50"
+                    "_processed_2025-01-29_13-04-34"
+                ),
+            },
+        )
+
+    def test_setup_logging_no_cloudwatch(self):
+        """Tests _setup_logging falls back to the console only."""
+        self.mock_setup_logging.side_effect = [
+            Exception("No credentials"),
+            None,
+        ]
+        with self.assertLogs(level="WARNING") as captured:
+            self.job._setup_logging()
+        self.assertIn("No credentials", captured.output[0])
+        self.mock_setup_logging.assert_called_with(
+            model={
+                "process_name": "automation-capsule",
+                "source_computation_id": "123-456",
+            }
+        )
+
     def test_send_notification(self):
         """Tests _send_notification method."""
 
@@ -576,11 +662,21 @@ class TestCaptureResultsJob(unittest.TestCase):
         with self.assertLogs(level="INFO") as captured:
             self.job.run_job()
         expected_logs = [
+            "INFO:allen_asset_creation_library.job:"
+            "Begin capturing results...",
+            "INFO:allen_asset_creation_library.job:"
+            "Capturing results to s3://example/123456_2025-01-28_16-48-50"
+            "_processed_2025-01-29_13-04-34.",
+            "INFO:allen_asset_creation_library.job:"
+            "Waiting for data asset 124-abc to be ready.",
+            "INFO:allen_asset_creation_library.job:"
+            "Registering the data asset in DocDB (v2 collection).",
             "INFO:allen_asset_creation_library.job:" "{'message': 'success'}",
             "INFO:allen_asset_creation_library.job:"
             "Finished capturing asset!",
         ]
         self.assertEqual(expected_logs, captured.output)
+        self.assertEqual(2, self.mock_setup_logging.call_count)
         (
             self.mock_codeocean_client.return_value.data_assets
         ).update_permissions.asset_called_once_with(
