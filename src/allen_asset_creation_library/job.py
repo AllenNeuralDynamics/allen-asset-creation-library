@@ -3,8 +3,8 @@
 import json
 import logging
 import os
-from copy import deepcopy
 from functools import cached_property
+from pathlib import Path
 from typing import Optional
 from urllib.request import urlopen
 
@@ -33,38 +33,9 @@ from pydantic_settings import BaseSettings
 logger = logging.getLogger(__name__)
 logger.setLevel(os.getenv("LOG_LEVEL", "INFO"))
 
-# Logging to the AIND standard
-# (https://github.com/AllenNeuralDynamics/log-schema): JSON lines on the
-# console, also sent to the CloudWatch log group the processing pipelines'
-# capsules write to.
-LOGGING_CONFIG = {
-    "version": 1,
-    "disable_existing_loggers": False,
-    "formatters": {"default": {"()": "log_schema.main.DefaultFormatter"}},
-    "handlers": {
-        "console": {
-            "class": "logging.StreamHandler",
-            "formatter": "default",
-            "level": "INFO",
-            "stream": "ext://sys.stdout",
-        },
-        "cloudwatch": {
-            "class": "watchtower.CloudWatchLogHandler",
-            "formatter": "default",
-            "level": "INFO",
-            "log_group_name": "aind/internal-logs",
-            "send_interval": 10,
-            "create_log_group": True,
-        },
-    },
-    "loggers": {
-        "": {
-            "handlers": ["console", "cloudwatch"],
-            "level": "INFO",
-            "propagate": True,
-        }
-    },
-}
+# Logging config for the AIND standard
+# (https://github.com/AllenNeuralDynamics/log-schema).
+LOGGING_CONFIG_PATH = Path(__file__).parent / "logging.yml"
 
 
 class JobSettings(BaseSettings):
@@ -556,7 +527,9 @@ class CaptureResultsJob:
             )
             fields["asset_name"] = data_description.get("name")
         try:
-            setup_logging(config=deepcopy(LOGGING_CONFIG), model=fields)
+            setup_logging(
+                path_to_config=LOGGING_CONFIG_PATH.as_posix(), model=fields
+            )
         except Exception as e:
             setup_logging(model=fields)
             logger.warning(

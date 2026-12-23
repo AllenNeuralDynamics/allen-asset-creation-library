@@ -37,6 +37,9 @@ dev = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+allen_asset_creation_library = ["*.yml"]
+
 [tool.setuptools.dynamic]
 version = {attr = "allen_asset_creation_library.__version__"}
 

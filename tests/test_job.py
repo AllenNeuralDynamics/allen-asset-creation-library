@@ -7,6 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, patch
 
+import yaml
 from codeocean.components import (
     EveryoneRole,
     Permissions,
@@ -28,7 +29,7 @@ from codeocean.data_asset import (
 from pydantic import SecretStr
 
 from allen_asset_creation_library.job import (
-    LOGGING_CONFIG,
+    LOGGING_CONFIG_PATH,
     CaptureResultsJob,
     JobSettings,
 )
@@ -569,11 +570,23 @@ class TestCaptureResultsJob(unittest.TestCase):
                 CaptureResultsJob._acquisition_name(data_description),
             )
 
+    def test_logging_config(self):
+        """Tests the packaged logging config has both handlers."""
+        with open(LOGGING_CONFIG_PATH) as f:
+            config = yaml.safe_load(f)
+        self.assertEqual(
+            ["console", "cloudwatch"], config["loggers"][""]["handlers"]
+        )
+        self.assertEqual(
+            "aind/internal-logs",
+            config["handlers"]["cloudwatch"]["log_group_name"],
+        )
+
     def test_setup_logging(self):
         """Tests _setup_logging before the data description is read."""
         self.job._setup_logging()
         self.mock_setup_logging.assert_called_once_with(
-            config=LOGGING_CONFIG,
+            path_to_config=LOGGING_CONFIG_PATH.as_posix(),
             model={
                 "process_name": "automation-capsule",
                 "source_computation_id": "123-456",
@@ -584,7 +597,7 @@ class TestCaptureResultsJob(unittest.TestCase):
         """Tests _setup_logging adds the names from the data description."""
         self.job._setup_logging(data_description=self.data_description)
         self.mock_setup_logging.assert_called_once_with(
-            config=LOGGING_CONFIG,
+            path_to_config=LOGGING_CONFIG_PATH.as_posix(),
             model={
                 "process_name": "automation-capsule",
                 "source_computation_id": "123-456",
