@@ -19,6 +19,8 @@ dependencies = [
     'aind-data-access-api[docdb]',
     'codeocean>=0.15.0',
     'boto3',
+    'log-schema>=0.2.10.dev1',
+    'watchtower',
 ]
 
 [dependency-groups]
@@ -34,6 +36,9 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+allen_asset_creation_library = ["*.yml"]
 
 [tool.setuptools.dynamic]
 version = {attr = "allen_asset_creation_library.__version__"}

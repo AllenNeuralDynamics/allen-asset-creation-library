@@ -4,6 +4,8 @@ import json
 import logging
 import os
 from functools import cached_property
+from pathlib import Path
+from typing import Optional
 from urllib.request import urlopen
 
 import boto3
@@ -24,11 +26,16 @@ from codeocean.data_asset import (
     Source,
     Target,
 )
+from log_schema import setup_logging
 from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings
 
 logger = logging.getLogger(__name__)
 logger.setLevel(os.getenv("LOG_LEVEL", "INFO"))
+
+# Logging config for the AIND standard
+# (https://github.com/AllenNeuralDynamics/log-schema).
+LOGGING_CONFIG_PATH = Path(__file__).parent / "logging.yml"
 
 
 class JobSettings(BaseSettings):
@@ -75,6 +82,13 @@ class JobSettings(BaseSettings):
         description=(
             "The exit code of the pipeline that is triggering the automation. "
             "It is passed into the capsule as an env var."
+        ),
+    )
+    process_name: str = Field(
+        default="automation-capsule",
+        description=(
+            "Name of the capsule running this job, logged as process_name. "
+            "It can be set with the PROCESS_NAME env var."
         ),
     )
 
@@ -457,10 +471,76 @@ class CaptureResultsJob:
         )
         return data_asset
 
+    @classmethod
+    def _acquisition_name(cls, data_description: dict) -> Optional[str]:
+        """
+        Name the results are logged under as ``acquisition_name``.
+
+        Results derived from a single source asset are logged under that
+        source's name, which for a processing pipeline run on a raw asset
+        is the acquisition (``<subject_id>_<date>_<time>``). Results with no
+        source, or with several, are logged under their own name.
+
+        Parameters
+        ----------
+        data_description : dict
+            The parsed contents of ``data_description.json``.
+
+        Returns
+        -------
+        Optional[str]
+            The name of the single source asset, else the name of the
+            results themselves.
+        """
+        for fields in cls.SOURCE_DATA_FIELDS.values():
+            for field in fields:
+                source_data = data_description.get(field)
+                if isinstance(source_data, str) and source_data:
+                    return source_data
+                if isinstance(source_data, list) and len(source_data) == 1:
+                    return source_data[0]
+        return data_description.get("name")
+
+    def _setup_logging(self, data_description: Optional[dict] = None):
+        """
+        Configure logging to the AIND standard, with the fields that say
+        which run this is on every line.
+
+        Called once when the job starts, and again once the data description
+        has been read and the acquisition and asset names are known. If the
+        CloudWatch handler cannot be set up, logs go to the console only.
+
+        Parameters
+        ----------
+        data_description : Optional[dict]
+            The parsed contents of ``data_description.json``, once known.
+        """
+        fields = {
+            "process_name": self.job_settings.process_name,
+            "source_computation_id": (
+                self.job_settings.co_source_computation_id
+            ),
+        }
+        if data_description is not None:
+            fields["acquisition_name"] = self._acquisition_name(
+                data_description
+            )
+            fields["asset_name"] = data_description.get("name")
+        try:
+            setup_logging(
+                path_to_config=LOGGING_CONFIG_PATH.as_posix(), model=fields
+            )
+        except Exception as e:
+            setup_logging(model=fields)
+            logger.warning(
+                "Could not set up CloudWatch logging, so logs go to the "
+                f"console only: {e}"
+            )
+
     @staticmethod
     def _send_notification(e: Exception):
         """Send a notification if an error occurs."""
-        logger.exception(e)
+        logger.exception(e, extra={"event_type": "stage_failure"})
 
     def run_job(self):
         """
@@ -475,11 +555,17 @@ class CaptureResultsJob:
         - Update the asset permissions
         """
         try:
+            self._setup_logging()
             self._check_pipeline_end_status()
             schemas = self._get_schemas()
             self._check_required_schemas(schemas)
             collection_version = self._collection_version_from_schema(schemas)
             data_description = schemas["data_description.json"]
+            self._setup_logging(data_description=data_description)
+            logger.info(
+                "Begin capturing results...",
+                extra={"event_type": "stage_start"},
+            )
             asset_name = data_description.get("name", "").replace("_", "-")
             if "skip-automation" in asset_name:
                 raise Exception("Skipping automation as per data description.")
@@ -491,8 +577,13 @@ class CaptureResultsJob:
                 raise FileExistsError(
                     f"S3 Target s3://{s3_bucket}/{s3_prefix} already exists!"
                 )
+            logger.info(f"Capturing results to s3://{s3_bucket}/{s3_prefix}.")
             captured_data_asset = self._capture_results(
                 data_description=data_description
+            )
+            logger.info(
+                f"Waiting for data asset {captured_data_asset.id} to be "
+                "ready."
             )
             data_asset = self.co_client.data_assets.wait_until_ready(
                 data_asset=captured_data_asset,
@@ -505,6 +596,10 @@ class CaptureResultsJob:
                 data_asset_id=data_asset.id,
                 permissions=self.job_settings.asset_permissions,
             )
+            logger.info(
+                "Registering the data asset in DocDB "
+                f"({collection_version} collection)."
+            )
             docdb_client = MetadataDbClient(
                 host=self.job_settings.docdb_host,
                 version=collection_version,
@@ -513,7 +608,10 @@ class CaptureResultsJob:
                 s3_location=f"s3://{s3_bucket}/{s3_prefix}"
             )
             logger.info(docdb_response)
-            logger.info("Finished capturing asset!")
+            logger.info(
+                "Finished capturing asset!",
+                extra={"event_type": "stage_complete"},
+            )
         except Exception as e:
             self._send_notification(e)
             raise e
